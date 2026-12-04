@@ -17,9 +17,9 @@ export function inline(md) {
   s = s.replace(/!?\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g, (_, target, alias) =>
     keep(`<a class="wikilink" href="#" data-wiki="${target.trim()}">${alias || target}</a>`));
   s = s.replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^)\s]+)\)/g, (_, text, url) =>
-    keep(`<a href="${url}" target="_blank" rel="noopener">${text}</a>`));
+    keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>`));
   s = s.replace(/(^|[\s(])((?:https?:\/\/)[^\s<]+[^\s<.,;:!?)])/g, (_, pre, url) =>
-    pre + keep(`<a href="${url}" target="_blank" rel="noopener">${url}</a>`));
+    pre + keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`));
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
   s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');

@@ -1,4 +1,5 @@
-import { state, app, $, h, fill, field, toast, current, live, scripts, touch, popMenu, ask, pickFiles, fmtDate, move, uid, autosize, isoDate } from './core.js';
+import { state, app, $, h, fill, field, toast, debounce, current, live, scripts, touch, popMenu, ask, pickFiles, fmtDate, move, uid, autosize, isoDate } from './core.js';
+import { THEMES, applyTheme as paintTheme } from './theme.js';
 import { TEMPLATES, STATUSES, TAB_TYPES, TAB_PRESETS, PLATFORMS, OBJECTIVES, CAMPAIGN_STATUSES, buildScript, makeTab, migrate, withCurrent } from './model.js';
 import { scriptToMd, mdToScript, attachmentsIn } from './markdown.js';
 import { img, saveImage, putDownloaded, getBlob } from './files.js';
@@ -16,12 +17,6 @@ import { exportMd, exportTxt, exportZip, importFiles, printScript, fileName, fol
 import { IMPORT_EXT } from './importers.js';
 import * as db from './db.js';
 import * as drive from './drive.js';
-
-const THEMES = [
-  { id: 'envelhecido', name: 'Papel envelhecido', desc: 'Amarelado e escuro, como folha guardada numa gaveta.' },
-  { id: 'noturno', name: 'Papel carbono', desc: 'Folha escura, tinta clara. Para escrever de madrugada.' },
-  { id: 'pergaminho', name: 'Pergaminho claro', desc: 'Mais claro, para ambientes com muita luz.' },
-];
 
 // ---------- gravação local ----------
 
@@ -748,6 +743,7 @@ async function importPicked(files, opts = {}) {
 
 function setSyncLabel(text, kind) {
   $('#sync-label').textContent = text;
+  $('#sync-label').title = text;
   $('#sync-dot').className = 'sync-dot ' + (kind || '');
   const st = $('#drive-status');
   if (st) st.textContent = text;
@@ -766,8 +762,40 @@ function refreshSyncLabel() {
   if (!st.clientId || !st.driveLinked) return setSyncLabel('Só neste aparelho', '');
   if (!navigator.onLine) return setSyncLabel('Offline — sincroniza quando voltar', 'warn');
   if (!drive.isConnected()) return setSyncLabel('Drive: toque para reconectar', 'warn');
-  const when = st.lastSync ? new Date(st.lastSync).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '—';
-  setSyncLabel(`Drive sincronizado ${when}`, 'ok');
+  if (st.lastSyncInfo?.errors?.length) return setSyncLabel(`Drive: ${st.lastSyncInfo.errors.length} item(ns) com erro — veja em Ajustes`, 'warn');
+  setSyncLabel(`Drive sincronizado ${whenText(st.lastSync)}`, 'ok');
+}
+
+function whenText(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const time = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? `às ${time}` : `em ${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} às ${time}`;
+}
+
+// Resumo do Drive nos Ajustes: quando foi, o que subiu e desceu, o que deu erro.
+function renderSyncDetail() {
+  const box = $('#sync-detail');
+  if (!box) return;
+  const st = state.settings;
+  const info = st.lastSyncInfo;
+  if (!st.driveLinked || !st.lastSync) return fill(box);
+  const inDrive = live().filter((s) => s._sync?.fileId).length;
+  const waiting = live().filter((s) => s.updatedAt > (s._sync?.at || 0)).length;
+  const n = (v, one, many) => `${v} ${v === 1 ? one : many}`;
+  const moves = info ? [
+    info.sent ? n(info.sent, 'enviado', 'enviados') : '',
+    info.received ? n(info.received, 'recebido', 'recebidos') : '',
+    info.moved ? n(info.moved, 'movido de pasta', 'movidos de pasta') : '',
+    info.deleted ? n(info.deleted, 'apagado', 'apagados') : '',
+    info.files ? n(info.files, 'imagem ou som', 'imagens e sons') : '',
+    info.conflicts ? n(info.conflicts, 'cópia de conflito criada', 'cópias de conflito criadas') : '',
+  ].filter(Boolean) : [];
+  fill(box,
+    h('div', null, h('b', null, 'Última sincronização: '), whenText(st.lastSync), info?.ms ? ` (${(info.ms / 1000).toFixed(1)} s)` : ''),
+    h('div', null, h('b', null, 'No Drive: '), n(inDrive, 'arquivo', 'arquivos'), waiting ? ` · ${n(waiting, 'esperando envio', 'esperando envio')}` : ' · tudo em dia'),
+    h('div', null, h('b', null, 'Nessa rodada: '), moves.length ? moves.join(', ') : 'nada mudou'),
+    info?.errors?.length ? h('ul', { class: 'sync-errors' }, info.errors.slice(0, 8).map((e) => h('li', null, `${e.what}: ${e.message}`))) : null);
 }
 
 async function connectDrive() {
@@ -778,8 +806,10 @@ async function connectDrive() {
     return toast('Cole o ID do cliente OAuth para conectar.');
   }
   try {
+    setSyncLabel('Abrindo o login do Google…', 'busy');
     await drive.loadGoogle();
-    await drive.connect(id);
+    // Quem já autorizou reconecta sem escolher a conta de novo.
+    await drive.connect(id, { silent: state.settings.driveLinked });
     state.settings.driveLinked = true;
     await saveSettings();
     await syncNow();
@@ -806,16 +836,30 @@ const driveIO = {
     app.reloadSounds();
     configChangedRemotely = true;
   },
+  // Mudou aqui e no Drive ao mesmo tempo: a versão daqui vira uma cópia antes de a do Drive entrar.
+  conflict: (s) => {
+    const copy = structuredClone(s);
+    delete copy._sync;
+    copy.id = uid();
+    copy.title = `${s.title || 'Sem título'} (conflito ${new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })})`;
+    copy.pinned = false;
+    copy.updatedAt = Date.now();
+    conflictCopies.push(copy);
+  },
+  progress: (done, total) => { if (total > 3) setSyncLabel(`Sincronizando… ${done}/${total}`, 'busy'); },
 };
+let conflictCopies = [];
 let configChangedRemotely = false;
 
 async function syncNow() {
   if (state.syncing || !drive.isConnected() || !navigator.onLine) return refreshSyncLabel();
   state.syncing = true;
   setSyncLabel('Sincronizando…', 'busy');
+  const started = Date.now();
+  conflictCopies = [];
   try {
     await flushSaves();
-    const { save, remove } = await drive.sync([...state.scripts.values()], driveIO);
+    const { save, remove, errors, stats } = await drive.sync([...state.scripts.values()], driveIO);
     let currentChanged = false;
     for (const r of save) {
       const local = state.scripts.get(r.id);
@@ -834,8 +878,17 @@ async function syncNow() {
       await db.deleteScript(id);
       if (id === state.currentId) { state.view = 'library'; currentChanged = true; }
     }
+    for (const c of conflictCopies) {
+      state.scripts.set(c.id, c);
+      await db.putScript(c);
+    }
     state.settings.lastSync = Date.now();
+    state.settings.lastSyncInfo = { ...stats, conflicts: conflictCopies.length, errors: errors.slice(0, 20), ms: Date.now() - started };
     await saveSettings();
+    if (conflictCopies.length) {
+      toast(`${conflictCopies.length} roteiro(s) mudaram aqui e no Drive. Guardei a versão deste aparelho como cópia "(conflito)".`, 7000);
+      app.scheduleSync();
+    }
     app.renderSidebar();
     const typing = document.activeElement?.closest?.('#editor');
     if (configChangedRemotely && !typing) {
@@ -845,9 +898,11 @@ async function syncNow() {
     if (currentChanged && !typing) ({ script: app.renderEditor, planner: () => app.showPlanner(), config: app.showConfig }[state.view] || app.showLibrary)();
     refreshSyncLabel();
   } catch (e) {
-    setSyncLabel('Erro ao sincronizar: ' + e.message, 'err');
+    if (drive.isConnected()) setSyncLabel('Erro ao sincronizar: ' + e.message, 'err');
+    else refreshSyncLabel(); // a sessão venceu no meio: o botão já pede para reconectar
   } finally {
     state.syncing = false;
+    renderSyncDetail();
   }
 }
 
@@ -861,17 +916,42 @@ app.scheduleSync = () => {
 // ---------- ajustes ----------
 
 function applyTheme() {
-  document.documentElement.dataset.theme = state.settings.theme;
+  paintTheme(state.settings.theme);
+}
+
+async function setTheme(id) {
+  state.settings.theme = id;
+  applyTheme();
+  await saveSettings();
+  if ($('#dlg-settings').open) renderThemes();
+}
+
+function renderThemes() {
+  const st = state.settings;
+  const groups = [...new Set(THEMES.map((t) => t.group))];
+  fill($('#themes'), groups.map((g) => [
+    h('div', { class: 'theme-group' }, g),
+    h('div', { class: 'themes' }, THEMES.filter((t) => t.group === g).map((t) => {
+      const r = h('input', { type: 'radio', name: 'theme', value: t.id, checked: st.theme === t.id });
+      r.addEventListener('change', () => setTheme(t.id));
+      return h('label', { class: 'theme-opt' }, r, h('span', { class: 'swatch', 'data-swatch': t.id }, t.id === 'auto' ? h('i') : null),
+        h('span', null, h('b', null, t.name), h('br'), h('span', { class: 'muted small' }, t.desc)));
+    })),
+  ]));
+}
+
+function themeMenu(anchor) {
+  const groups = [...new Set(THEMES.map((t) => t.group))];
+  popMenu(anchor, groups.flatMap((g) => [
+    { heading: g },
+    ...THEMES.filter((t) => t.group === g).map((t) => ({ label: t.name, active: state.settings.theme === t.id, hint: state.settings.theme === t.id ? '✓' : '', onClick: () => setTheme(t.id) })),
+  ]));
 }
 
 function openSettings() {
   const st = state.settings;
-  fill($('#themes'), THEMES.map((t) => {
-    const r = h('input', { type: 'radio', name: 'theme', value: t.id, checked: st.theme === t.id });
-    r.addEventListener('change', async () => { st.theme = t.id; applyTheme(); await saveSettings(); });
-    return h('label', { class: 'theme-opt' }, r, h('span', { class: 'swatch', 'data-swatch': t.id }),
-      h('span', null, h('b', null, t.name), h('br'), h('span', { class: 'muted small' }, t.desc)));
-  }));
+  renderThemes();
+  renderSyncDetail();
   $('#opt-sound').checked = st.sound;
   $('#opt-typewriter').checked = st.typewriter;
   $('#opt-linkpreview').checked = st.linkPreview;
@@ -905,13 +985,16 @@ function bind() {
   trackTopbar();
   $('#btn-new').addEventListener('click', () => $('#dlg-new').showModal());
   $('#btn-settings').addEventListener('click', openSettings);
+  $('#btn-theme').addEventListener('click', (e) => themeMenu(e.currentTarget));
   $('#btn-open-config').addEventListener('click', () => { $('#dlg-settings').close(); app.showConfig(); });
   $('#btn-update-app').addEventListener('click', () => app.updateApp());
   $('#btn-menu').addEventListener('click', () => setDrawer(!$('#app').classList.contains('drawer-open')));
   $('#scrim').addEventListener('click', () => setDrawer(false));
+  // Espera a pessoa parar de digitar: a busca lê o texto inteiro de todos os roteiros.
+  const runSearch = debounce(() => { if (state.view === 'library') app.showLibrary(); else renderList(); }, 140);
   $('#search').addEventListener('input', (e) => {
     state.query = e.target.value;
-    if (state.view === 'library') app.showLibrary(); else renderList();
+    runSearch();
   });
   $('#search').addEventListener('keydown', (e) => { if (e.key === 'Enter') app.showLibrary(); });
   $('#btn-sync').addEventListener('click', () => {
@@ -936,6 +1019,8 @@ function bind() {
     state.settings.driveLinked = false;
     await saveSettings();
     refreshSyncLabel();
+    renderSyncDetail();
+    toast('Drive desconectado. Os roteiros continuam neste aparelho e no seu Drive.');
   });
   $('#btn-backup').addEventListener('click', () => exportZip(live().filter((s) => !s.deleted), `maquina-de-roteiro-${new Date().toISOString().slice(0, 10)}.zip`));
   $('#btn-settings-import').addEventListener('click', () => { $('#dlg-settings').close(); app.openImport(); });
@@ -973,7 +1058,12 @@ function bind() {
 
   document.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); flushSaves().then(() => { toast('Salvo.'); syncNow(); }); }
+    if (mod && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      // Com o Drive ligado mas a sessão vencida, o atalho já reconecta (é um gesto do usuário).
+      const st = state.settings;
+      flushSaves().then(() => { toast('Salvo.'); if (st.clientId && st.driveLinked && !drive.isConnected() && navigator.onLine) connectDrive(); else syncNow(); });
+    }
     if (mod && e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); $('#dlg-new').showModal(); }
     if (mod && e.key.toLowerCase() === 'p' && state.view === 'script') { e.preventDefault(); openExport(); }
     if (e.key === 'Escape' && $('#app').classList.contains('focus')) $('#app').classList.remove('focus');
@@ -987,7 +1077,8 @@ function bind() {
   });
   window.addEventListener('pagehide', () => { flushSaves(); });
   window.addEventListener('resize', () => document.querySelectorAll('#editor textarea').forEach(autosize));
-  setInterval(syncNow, 2 * 60 * 1000);
+  // Com a aba escondida não gasta rede nem bateria: ao voltar, o visibilitychange sincroniza.
+  setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 2 * 60 * 1000);
 }
 
 async function init() {

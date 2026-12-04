@@ -10,7 +10,7 @@ export const state = {
   lastField: null,
   syncing: false,
   planner: { mode: 'calendario', month: '', platform: '', day: '' },
-  settings: { theme: 'envelhecido', sound: false, typewriter: true, linkPreview: false, clientId: '', driveLinked: false, lastSync: 0 },
+  settings: { theme: 'envelhecido', sound: false, typewriter: true, linkPreview: false, clientId: '', driveLinked: false, lastSync: 0, lastSyncInfo: null },
 };
 
 // Funções de alto nível que o app.js registra (evita importações circulares).
@@ -28,6 +28,17 @@ export const app = {
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 
+// Endereços vindos de roteiros (digitados, importados ou baixados do Drive) só
+// viram link se forem http(s), e-mail ou arquivo local. Bloqueia "javascript:" e afins.
+export function safeUrl(url, { media = false } = {}) {
+  const u = String(url ?? '').trim();
+  if (!u) return '';
+  if (/^(https?:|mailto:|blob:)/i.test(u)) return u;
+  if (media && /^data:(image|audio)\//i.test(u)) return u;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u) || u.startsWith('//')) return '';
+  return u; // caminho relativo ou âncora
+}
+
 export function h(tag, props, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -35,10 +46,21 @@ export function h(tag, props, ...kids) {
     if (k === 'class') el.className = v;
     else if (k === 'value') el.value = v;
     else if (k === 'checked') el.checked = !!v;
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'style' && typeof v === 'object') {
+      // variáveis CSS (--pf, --rot) só entram por setProperty
+      for (const [p, val] of Object.entries(v)) {
+        if (p.startsWith('--')) el.style.setProperty(p, val);
+        else el.style[p] = val;
+      }
+    } else if (k === 'href' || k === 'src') {
+      const safe = safeUrl(v, { media: k === 'src' });
+      if (safe) el.setAttribute(k, safe);
+    }
     else if (k.startsWith('on')) el.addEventListener(k.slice(2).toLowerCase(), v);
     else el.setAttribute(k, v === true ? '' : v);
   }
+  // Links que abrem em outra aba não entregam esta página nem o endereço de origem.
+  if (tag === 'a' && el.target === '_blank') el.rel = 'noopener noreferrer';
   return fill(el, ...kids);
 }
 
@@ -83,12 +105,18 @@ export function keepFocus(el) {
   return el;
 }
 
-export function toast(msg) {
+export function toast(msg, ms = 3000) {
   const t = $('#toast');
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.remove('show'), 3000);
+  toast.timer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+// Junta chamadas seguidas numa só (busca, redesenhos).
+export function debounce(fn, ms) {
+  let timer;
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
 }
 
 export function uid() {

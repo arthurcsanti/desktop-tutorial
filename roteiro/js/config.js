@@ -22,13 +22,40 @@ const DEFAULT_SOUND = { mode: 'maquina', key: '', ret: '', volume: 0.7 };
 
 export const config = { updatedAt: 0, sound: { ...DEFAULT_SOUND } };
 
+// O configuracoes.json pode ter sido editado fora do app: cada item precisa ter o
+// mesmo formato do padrão (texto ou objeto com os mesmos campos), com tamanho limitado.
+const text = (v, max = 200) => String(v ?? '').slice(0, max);
+function cleanItem(item, model) {
+  if (typeof model === 'string') return typeof item === 'string' && item.trim() ? text(item) : null;
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const out = {};
+  for (const [key, sample] of Object.entries(model)) {
+    const v = item[key];
+    if (Array.isArray(sample)) out[key] = Array.isArray(v) ? v.slice(0, 60).map((x) => text(x)) : [];
+    else if (key === 'color' || key === 'cor') out[key] = /^#[0-9a-f]{3,8}$/i.test(v) ? v : sample;
+    else if (typeof sample === 'number') out[key] = Number.isFinite(+v) ? +v : sample;
+    else if (typeof sample === 'boolean') out[key] = !!v;
+    else out[key] = text(v, 600);
+  }
+  return out;
+}
+const soundPath = (v) => (typeof v === 'string' && /^anexos\/[\w.-]{1,80}$/.test(v) ? v : '');
+
 export function applyConfig(c) {
   for (const [k, target] of Object.entries(TARGETS)) {
-    const src = Array.isArray(c?.[k]) && c[k].length ? c[k] : DEFAULTS[k];
-    target.splice(0, target.length, ...structuredClone(src));
+    const model = DEFAULTS[k][0];
+    const src = Array.isArray(c?.[k]) ? c[k].slice(0, 200).map((x) => cleanItem(x, model)).filter(Boolean) : [];
+    target.splice(0, target.length, ...structuredClone(src.length ? src : DEFAULTS[k]));
   }
-  config.sound = { ...DEFAULT_SOUND, ...(c?.sound || {}) };
-  config.updatedAt = c?.updatedAt || 0;
+  const snd = c?.sound && typeof c.sound === 'object' ? c.sound : {};
+  const volume = Number(snd.volume);
+  config.sound = {
+    mode: snd.mode === 'arquivo' ? 'arquivo' : 'maquina',
+    key: soundPath(snd.key),
+    ret: soundPath(snd.ret),
+    volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : DEFAULT_SOUND.volume,
+  };
+  config.updatedAt = Number.isFinite(+c?.updatedAt) ? +c.updatedAt : 0;
 }
 
 export function snapshot() {

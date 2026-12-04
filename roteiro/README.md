@@ -234,3 +234,19 @@ IDEIAS.md                ideias e próximos passos
 ```
 
 Não há etapa de build nem dependências: é HTML, CSS e JavaScript puros.
+
+## Temas
+
+Em **Ajustes → Tema** (ou no botão ◐ do rodapé) há dois grupos:
+
+- **Limpo**: Automático (segue o aparelho), Claro e Escuro — letra simples, no estilo do Notion.
+- **Máquina de escrever**: Papel envelhecido, Papel carbono e Pergaminho claro.
+
+As cores ficam em variáveis no topo de `css/style.css`; `js/theme.js` lista os temas.
+
+## Segurança
+
+- Links e imagens vindos de roteiros só aceitam `http(s)`, `mailto` e arquivos locais (`safeUrl` em `js/core.js`).
+- `index.html` tem uma Content-Security-Policy: scripts só do próprio app e do login do Google.
+- O `configuracoes.json` baixado do Drive é validado antes de ser aplicado (`js/config.js`).
+- A chave de acesso do Google fica só na memória; o escopo `drive.file` enxerga apenas os arquivos do app.
